@@ -26,11 +26,12 @@ module tb_bus_controls;
 
     // Existing timing contract evaluated on the committed state. This catches
     // an accidental extra phase of latency, including refresh and WAIT phases.
+    wire [15:0] ref_addr;
     wire ref_drive, ref_m1, ref_mreq, ref_iorq, ref_rd, ref_wr, ref_rfsh;
     z80_timing reference_timing (
         .bus_op(dut.bus_op), .t_state(dut.t_state[2:0]), .phi(dut.phi),
         .m_len(dut.m_len), .m_addr(dut.m_addr), .m_wdata(dut.m_wdata),
-        .reg_i(dut.reg_i), .reg_r(dut.reg_r), .addr(), .data_out(),
+        .reg_i(dut.reg_i), .reg_r(dut.reg_r), .addr(ref_addr), .data_out(),
         .data_drive(ref_drive), .m1_n(ref_m1), .mreq_n(ref_mreq),
         .iorq_n(ref_iorq), .rd_n(ref_rd), .wr_n(ref_wr), .rfsh_n(ref_rfsh)
     );
@@ -48,9 +49,11 @@ module tb_bus_controls;
                           {ref_drive, ref_m1, ref_mreq, ref_iorq, ref_rd,
                            ref_wait_write ? 1'b0 : ref_wr, ref_rfsh},
                           ref_halt, !dut.bus_granted};
+    wire [15:0] expected_addr = dut.hold_pins ? 16'h0000 : ref_addr;
     integer i, steps = 0, waits = 0, grants = 0, halts = 0;
     reg [7:0] bus_seen = 0;
     reg [8:0] before_pins;
+    reg [15:0] before_addr;
     reg [3:0] saved_t;
     reg saved_phi;
     reg [2:0] saved_op;
@@ -66,20 +69,25 @@ module tb_bus_controls;
             if (pins !== expected)
                 $fatal(1, "phase %0d op=%0d T%0d phi=%0d pins=%b expected=%b",
                        steps, dut.bus_op, dut.t_state, dut.phi, pins, expected);
+            if (addr !== expected_addr)
+                $fatal(1, "phase %0d op=%0d T%0d phi=%0d addr=%h expected=%h",
+                       steps, dut.bus_op, dut.t_state, dut.phi, addr, expected_addr);
         end
     endtask
 
     task step;
         reg [8:0] previous;
+        reg [15:0] previous_addr;
         begin
             #5;
             previous = pins;
+            previous_addr = addr;
             clk = 1;
             #2;
             steps = steps + 1;
             check_pins;
-            if (reset_n && USE_CEN && !cen && pins !== previous)
-                $fatal(1, "controls changed with clock enable disabled");
+            if (reset_n && USE_CEN && !cen && (pins !== previous || addr !== previous_addr))
+                $fatal(1, "bus changed with clock enable disabled");
             if (reset_n && (!USE_CEN || cen)) begin
                 bus_seen[dut.bus_op] = 1;
                 if (dut.stall) waits = waits + 1;
@@ -93,8 +101,9 @@ module tb_bus_controls;
     task unchanged;
         begin
             #1;
-            if (pins !== before_pins)
-                $fatal(1, "decoder skew leaked to pins: before=%b after=%b", before_pins, pins);
+            if (pins !== before_pins || addr !== before_addr)
+                $fatal(1, "decoder skew leaked to pins: before=%b/%h after=%b/%h",
+                       before_pins, before_addr, pins, addr);
         end
     endtask
 
@@ -136,6 +145,7 @@ module tb_bus_controls;
         cen = 1;
         while (!(dut.bus_op == `BUSOP_M1 && dut.t_state == 4 && dut.phi)) step;
         before_pins = pins;
+        before_addr = addr;
         saved_t = dut.t_state; saved_phi = dut.phi; saved_op = dut.bus_op;
         saved_ir = dut.ir;
 
@@ -143,6 +153,9 @@ module tb_bus_controls;
         force dut.t_state = 1;
         unchanged;
         force dut.phi = 0;
+        unchanged;
+        // M1 T3 decodes the refresh address {I,R} instead of PC.
+        force dut.t_state = 3;
         unchanged;
         // Other intermediate decodes exercise WR/IORQ and data output enable.
         force dut.bus_op = `BUSOP_MWR;
@@ -165,7 +178,7 @@ module tb_bus_controls;
             $fatal(1, "invalid M1 entry");
         step; // T1.N must start the real fetch without an extra phase delay
         if ({mreq_n, rd_n} !== 2'b00) $fatal(1, "late opcode read");
-        $display("PASS bus controls USE_CEN=%0d: %0d phases, bus=%b, WAIT/DMA/HALT/reset/skew",
+        $display("PASS bus controls USE_CEN=%0d: %0d phases, bus=%b, addr+controls, WAIT/DMA/HALT/reset/skew",
                  USE_CEN, steps, bus_seen);
         $finish;
     end

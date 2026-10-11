@@ -125,26 +125,23 @@ module z80_core #(
                           (irq_seq == 2'd2) ? `EXEC_INT :
                           (irq_seq == 2'd3) ? `EXEC_NOP : exec_w;
 
-    // ---- address/data decode and registered bus controls ----
-    wire [15:0] tim_addr;
-    wire [7:0]  tim_data_out;
-    z80_timing u_timing (
-        .bus_op(bus_op), .t_state(t_state[2:0]), .phi(phi), .m_len(m_len),
-        .m_addr(m_addr), .m_wdata(m_wdata), .reg_i(reg_i), .reg_r(reg_r),
-        .addr(tim_addr), .data_out(tim_data_out), .data_drive(),
-        .m1_n(), .mreq_n(), .iorq_n(), .rd_n(), .wr_n(), .rfsh_n()
-    );
+    // ---- registered bus pins ----
+    // data_out is m_wdata, already a register; the timing decoder only
+    // passes it through.
     // At T_last.N -> T1.P, t_state can settle before phi and transiently
     // decode T1.N, asserting RD/MREQ together with M1. The write/IO
     // decoders have similar hazards. Decode BEFORE the phase edge and
     // capture the controls with the state, not one phase after it.
+    // The address mux (m_addr vs {I,R}) has the same hazard.
+    wire [15:0] next_addr;
     wire next_data_drive, next_m1_n, next_mreq_n, next_iorq_n;
     wire next_rd_n, next_wr_n, next_rfsh_n;
     reg  m1_pin_n;
+    reg  [15:0] addr_pin;
     z80_timing u_timing_next (
         .bus_op(bus_op_n), .t_state(t_n[2:0]), .phi(phi_n), .m_len(m_len_n),
         .m_addr(m_addr_n), .m_wdata(m_wdata_n), .reg_i(reg_i_n), .reg_r(reg_r_n),
-        .addr(), .data_out(), .data_drive(next_data_drive),
+        .addr(next_addr), .data_out(), .data_drive(next_data_drive),
         .m1_n(next_m1_n), .mreq_n(next_mreq_n), .iorq_n(next_iorq_n),
         .rd_n(next_rd_n), .wr_n(next_wr_n), .rfsh_n(next_rfsh_n)
     );
@@ -157,8 +154,8 @@ module z80_core #(
     // shows post-release pins (T1.P of M1 fetch from PC=0). The
     // synchronous transition out of hold happens on the next posedge.
     wire hold_pins = in_reset_hold && !(reset_n && in_initial_hold);
-    assign addr       = hold_pins ? 16'h0000 : tim_addr;
-    assign data_out   = hold_pins ? 8'h00    : tim_data_out;
+    assign addr       = hold_pins ? 16'h0000 : addr_pin;
+    assign data_out   = hold_pins ? 8'h00    : m_wdata;
     // M1 alone is already active in the reset state's T1.P. Preserve its
     // existing assertion on initial reset release using a reset-only mask;
     // no timing-state decode remains after the pin register. All strobes
@@ -1246,12 +1243,14 @@ module z80_core #(
         if (!reset_n) begin
             wait_sampled <= 1'b0;
             m1_pin_n <= 1'b0; // T1.P, hidden by hold_pins while reset is low
+            addr_pin <= 16'h0000; // reset state's T1.P: PC=0
             mreq_n <= 1'b1; iorq_n <= 1'b1;
             rd_n <= 1'b1; wr_n <= 1'b1; rfsh_n <= 1'b1;
             data_drive <= 1'b0; halt_n <= 1'b1;
         end else if (advance_state) begin
             wait_sampled <= wait_capture_phase && (wait_n == 1'b0);
             m1_pin_n <= next_m1_n;
+            addr_pin <= next_addr;
             mreq_n <= next_mreq_n; iorq_n <= next_iorq_n;
             rd_n <= next_rd_n; rfsh_n <= next_rfsh_n;
             // Tw reuses T2 for memory writes. Its .P half is NOT the

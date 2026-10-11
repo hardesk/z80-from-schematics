@@ -213,6 +213,12 @@ module top #(
     // Delay WAIT alongside CLK. When core_ce observes a CLK transition,
     // bit 1 holds WAIT from the sampler tick that first saw that edge.
     reg [2:0] z80_wait_sync = 3'b111;
+    // INT, NMI and BUSREQ feed multi-register next-state logic (BUSREQ the
+    // whole sequencer, NMI a two-register edge detector). Synchronize them
+    // in the same CLK-aligned pipeline so no raw pin reaches the core.
+    reg [1:0] z80_int_sync    = 2'b11;
+    reg [1:0] z80_nmi_sync    = 2'b11;
+    reg [1:0] z80_busreq_sync = 2'b11;
     reg       z80_clk_ready = 1'b0;
     reg [2:0] z80_reset_sync = 3'b000;
     wire external_reset_n = board_reset_n && z80_reset_n;
@@ -225,6 +231,9 @@ module top #(
     always @(posedge clk_sampler) begin
         z80_clk_sync <= {z80_clk_sync[1:0], z80_clk};
         z80_wait_sync <= {z80_wait_sync[1:0], z80_wait_n};
+        z80_int_sync    <= {z80_int_sync[0],    z80_int_n};
+        z80_nmi_sync    <= {z80_nmi_sync[0],    z80_nmi_n};
+        z80_busreq_sync <= {z80_busreq_sync[0], z80_busreq_n};
         if (!external_reset_n || !z80_reset_sync[2])
             z80_clk_ready <= 1'b0;
         else if ((z80_clk_sync[2] ^ z80_clk_sync[1]) && z80_clk_sync[1])
@@ -245,9 +254,9 @@ module top #(
     wire        soc_int_n;
 
     wire core_wait_n   = EXTERNAL_BUS ? z80_wait_sync[1] : 1'b1;
-    wire core_int_n    = EXTERNAL_BUS ? z80_int_n    : soc_int_n;
-    wire core_nmi_n    = EXTERNAL_BUS ? z80_nmi_n    : 1'b1;
-    wire core_busreq_n = EXTERNAL_BUS ? z80_busreq_n : 1'b1;
+    wire core_int_n    = EXTERNAL_BUS ? z80_int_sync[1]    : soc_int_n;
+    wire core_nmi_n    = EXTERNAL_BUS ? z80_nmi_sync[1]    : 1'b1;
+    wire core_busreq_n = EXTERNAL_BUS ? z80_busreq_sync[1] : 1'b1;
 
     z80_core #(.USE_CEN(EXTERNAL_BUS)) cpu (
         .clk        (core_host_clk),
