@@ -4,6 +4,8 @@
 #   make fs      synthesize + place&route + pack -> build/top.fs  (default)
 #   make sim     Verilator smoke test (fast serial)
 #   make sim_real  same at true 115200 pacing (exercises TIE path)
+#   make sim_ay  iverilog: external-bus AY test (ports, readback, pitch, mix)
+#   make AY_STEREO=1  ABC stereo on the audio pins (default 0: mono on both)
 #   make prog    load bitstream to SRAM (lost on power-cycle)
 #   make flash   write bitstream to SPI flash (persistent)
 #   make timing  show nextpnr's max-frequency summary
@@ -25,11 +27,21 @@ VENV     := .venv
 PYTHON   ?= python3
 
 ROM_HEX  ?= $(ROOT)/tests/basic/nascom_basic_4_7_rc2014.hex
+# AY audio pins: 0 = A+B+C mono on both (MuseLab PMOD-AUDIO speaker),
+# 1 = ABC stereo (L = A+B/2, R = C+B/2) for a stereo amp
+AY_STEREO ?= 0
 
 CORE_SRCS := $(ROOT)/rtl/z80_core.v $(ROOT)/rtl/z80_pla.v \
              $(ROOT)/rtl/z80_alu.v  $(ROOT)/rtl/z80_timing.v
 CORE_INCS := $(ROOT)/rtl/z80_defs.vh
-SOC_SRCS  := top.v $(ICEPI)/uart.v
+SOC_SRCS  := top.v zx_ay.v $(ICEPI)/uart.v
+
+# AY-3-8913 core: git submodule (git submodule update --init)
+AY_DIR    := ../third_party/ay-3-8913/src
+AY_SRCS   := $(addprefix $(AY_DIR)/,ay8913_core.v tone.v noise.v envelope.v \
+             signal_edge.v attenuation.v pwm.v)
+SRC_NAMES := z80_core.v z80_pla.v z80_alu.v z80_timing.v top.v zx_ay.v uart.v \
+             $(notdir $(AY_SRCS))
 
 YOSYS      := $(abspath $(VENV))/bin/yowasp-yosys
 NEXTPNR    := $(abspath $(VENV))/bin/yowasp-nextpnr-himbaechel-gowin
@@ -40,7 +52,7 @@ DEVICE   := GW5A-LV25MG121NES
 PACK_DEV := GW5A-25A
 BOARD    := tangprimer25k
 
-.PHONY: all venv fs sim sim_real prog flash timing clean distclean
+.PHONY: all venv fs sim sim_real sim_ay prog flash timing clean distclean
 all: fs
 
 # ---- toolchain venv (created before any tools are installed/used) ----
@@ -57,9 +69,12 @@ $(BUILD)/rom.mem: $(ROM_HEX) $(ICEPI)/hex2mem.py
 	@mkdir -p $(BUILD)
 	$(PYTHON) $(ICEPI)/hex2mem.py $< $@
 
-$(BUILD)/src: $(CORE_SRCS) $(CORE_INCS) $(SOC_SRCS)
+$(AY_DIR)/ay8913_core.v:
+	@echo "AY core missing: run 'git submodule update --init'"; exit 1
+
+$(BUILD)/src: $(CORE_SRCS) $(CORE_INCS) $(SOC_SRCS) $(AY_SRCS)
 	@mkdir -p $(BUILD)/src
-	cp $(CORE_SRCS) $(CORE_INCS) $(SOC_SRCS) $(BUILD)/src/
+	cp $(CORE_SRCS) $(CORE_INCS) $(SOC_SRCS) $(AY_SRCS) $(BUILD)/src/
 	@touch $@
 
 $(BUILD)/tang_primer_25k.cst: tang_primer_25k.cst
@@ -71,16 +86,24 @@ $(BUILD)/tang_primer_25k.cst: tang_primer_25k.cst
 # the core's async-assert reset constants conflict with FF init values,
 # and the POR holds reset for thousands of clocks so sync semantics
 # are equivalent.
-$(BUILD)/top.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok
+$(BUILD)/ay_stereo.$(AY_STEREO):
+	@mkdir -p $(BUILD)
+	rm -f $(BUILD)/ay_stereo.*
+	touch $@
+
+$(BUILD)/top.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok $(BUILD)/ay_stereo.$(AY_STEREO)
+	rm -f $@
 	cd $(BUILD) && $(YOSYS) -q -p \
-	  'read_verilog -Isrc src/z80_core.v src/z80_pla.v src/z80_alu.v src/z80_timing.v src/top.v src/uart.v; hierarchy -top top; proc; async2sync; synth_gowin -top top -family gw5a -nolutram -json top.json' \
+	  'read_verilog -Isrc $(addprefix src/,$(SRC_NAMES)); chparam -set AY_STEREO $(AY_STEREO) top; hierarchy -top top; proc; async2sync; synth_gowin -top top -family gw5a -nolutram -json top.json' \
 	  2>&1 | tee yosys.log | tail -20
+	@test -f $@ || { echo "yosys failed, see $(BUILD)/yosys.log"; exit 1; }
 
 # sspi_as_gpio is mandatory on GW5A-25 (apycula enforces it), but NOT
 # cpu_as_gpio: apicula's examples pass it, we use no CPU-group pins,
 # and repurposing config-interface pins risks locking out the BL616's
 # JTAG access until the next power cycle.
 $(BUILD)/top_pnr.json: $(BUILD)/top.json $(BUILD)/tang_primer_25k.cst
+	rm -f $@
 	cd $(BUILD) && $(NEXTPNR) --top top --json top.json --write top_pnr.json \
 	  --device $(DEVICE) --vopt cst=tang_primer_25k.cst --vopt sspi_as_gpio \
 	  2>&1 | tee nextpnr.log | grep -E "Max frequency|ERROR|error" || true
@@ -104,7 +127,7 @@ $(BUILD)/obj_dir/Vtop: $(BUILD)/src sim_top.cpp
 	  -Wno-fatal -Isrc --Mdir obj_dir --top-module top \
 	  -GCORE_HZ=12500000 -GBAUD=$(SIM_BAUD) -GEXTERNAL_BUS=0 \
 	  -CFLAGS -DSIM_BAUD=$(SIM_BAUD) \
-	  src/top.v src/uart.v src/z80_core.v src/z80_pla.v src/z80_alu.v src/z80_timing.v \
+	  $(addprefix src/,$(SRC_NAMES)) \
 	  ../sim_top.cpp > verilator.log 2>&1 || (tail -20 verilator.log; exit 1)
 
 sim: $(BUILD)/obj_dir/Vtop $(BUILD)/rom.mem
@@ -112,6 +135,22 @@ sim: $(BUILD)/obj_dir/Vtop $(BUILD)/rom.mem
 
 sim_real:
 	$(MAKE) sim SIM_BAUD=115200
+
+# ---- AY simulation (Icarus): EXTERNAL_BUS=1 top against a Spectrum bus
+# model -- mono and stereo mixes, and the AY built out (AY_ENABLE=0) ----
+IVERILOG ?= iverilog
+VVP      ?= vvp
+AY_SIMS  := mono stereo off
+
+$(BUILD)/tb_zx_ay_%.vvp: $(BUILD)/src tb_zx_ay.v
+	cd $(BUILD) && $(IVERILOG) -g2012 -Isrc -o $(notdir $@) \
+	  $(if $(filter stereo,$*),-DAY_STEREO) $(if $(filter off,$*),-DAY_OFF) \
+	  $(addprefix src/,$(SRC_NAMES)) ../tb_zx_ay.v
+
+sim_ay: $(foreach v,$(AY_SIMS),$(BUILD)/tb_zx_ay_$(v).vvp) $(BUILD)/rom.mem
+	@cd $(BUILD) && for v in $(AY_SIMS); do \
+	  echo "== $$v"; $(VVP) -n tb_zx_ay_$$v.vvp | tee sim_ay_$$v.log; \
+	  grep -qx PASS sim_ay_$$v.log || exit 1; done
 
 # ---- board ----
 prog: $(BUILD)/top.fs

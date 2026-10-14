@@ -52,11 +52,68 @@ Like the ECP5 port, synthesis runs `proc; async2sync` first (FF
 init-value vs async-reset conflict) and sources are staged into
 `build/` for the YoWASP sandbox.
 
+## AY-3-8912 sound (external-bus build)
+
+`zx_ay.v` adds a ZX Spectrum 128-compatible AY to the `EXTERNAL_BUS=1`
+build, so a 48K Spectrum with this board in its CPU socket plays 128K
+AY music. The chip is rejunity's AY-3-8913 core
+(`../third_party/ay-3-8913`, a git submodule — clone with
+`--recursive` or run `git submodule update --init`).
+
+| | |
+|---|---|
+| Ports | `OUT (0xFFFD)` select register, `OUT (0xBFFD)` write, `IN (0xFFFD)` read (128K partial decode: A15, A14, A1) |
+| Clock | Z80 CLK / 2 — 1.7734 MHz on 128K timing, 1.75 MHz on a 48K |
+| Readback | answered inside the FPGA; J3's data bus is never driven on reads. Unused register bits read as 0, like a real AY |
+| key[1] (H11) | toggles the AY on/off (starts on) — use *off* on a 128K/+2 or with an AY add-on, which already answer these ports |
+| Build switches | `AY_ENABLE` (`top.v`); `make AY_STEREO=1` for ABC stereo |
+
+Audio leaves as two 30 MHz sigma-delta bitstreams (0/3.3 V) on one dock
+PMOD (balls from apicula's `primer25k.cst` — check against the dock
+schematic which physical PMOD that is):
+
+| PMOD pin | Ball | `AY_STEREO=0` (default) | `AY_STEREO=1` |
+|---|---|---|---|
+| 1 (IO0) | C11 | `audio_l` = A + B + C | `audio_l` = A + B/2 |
+| 2 (IO1) | B11 | `audio_r` = A + B + C | `audio_r` = C + B/2 |
+| 5, 11 | — | GND | GND |
+
+**MuseLab PMOD-AUDIO v1.2** (iCESugar, "MUSE" silk) plugs straight in. Its
+speaker amp (PAM8403) is fed from pin 1 only, through the volume pot and
+1 µF + 22 kΩ; the right channel's input parts are not fitted. That's why
+the default puts the full mono mix on both pins. Its 3.5 mm jack is wired
+directly to pins 1/2 with no filter, so treat it as a raw bitstream, not
+a headphone or line output.
+
+**Stereo amplifier** (`make AY_STEREO=1`): no active circuit is needed,
+only a passive RC low-pass and a DC-blocking capacitor per channel into
+the amp's line input (RCA / 3.5 mm, or the L/R/GND input pads of a
+PAM8403/TPA31xx board):
+
+    pin 1/2 ──[1 kΩ]──┬──[1 µF]──> amp L / R in    fc ≈ 16 kHz
+                      │                            (2 × 1 kΩ/10 nF stages
+                    [10 nF]                         for less hiss)
+                      │
+    PMOD GND ─────────┴──────────> amp input GND
+
+Peak level is about 2.5 Vpp, which is hot for a line input; start with
+the amp's volume low. Never drive a speaker from a PMOD pin directly, and
+never ground the speaker minus of a class-D (bridged) amp.
+
+Quick check from 48K BASIC (tone on A, then read R8 back → 15):
+
+    OUT 65533,7: OUT 49149,62: OUT 65533,8: OUT 49149,15
+    OUT 65533,0: OUT 49149,200: OUT 65533,1: OUT 49149,0
+    OUT 65533,8: PRINT IN 65533
+
 ## Simulation
 
     make sim        # Verilator, fast serial (~seconds)
     make sim_real   # true 115200 pacing — exercises the ROM's
                     # interrupt-driven TX (TIE) path
+    make sim_ay     # Icarus: EXTERNAL_BUS=1 top against a Spectrum bus
+                    # model — AY ports, readback, pitch, mono and stereo
+                    # mix; and again with the AY built out (AY_ENABLE=0)
 
 Script: answer `Memory top?`, `PRINT 123+456` → `579`, press key[0]
 with a bouncy release, expect the warm-start `C|W` prompt, answer `W`,

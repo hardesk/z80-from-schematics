@@ -28,6 +28,13 @@
 // rising or falling edge. Holding z80_clk stops CPU execution. External CLK
 // should not exceed 10 MHz, ensuring each half-cycle is observed reliably.
 //
+// AY_ENABLE adds a ZX Spectrum 128-style AY-3-8912 (zx_ay.v) to the
+// external-bus build: ports 0xFFFD/0xBFFD, clocked at Z80 CLK / 2,
+// sigma-delta audio on two PMOD pins -- the A+B+C mono mix on both
+// (AY_STEREO=0, for single-speaker boards fed from one pin) or ABC stereo
+// (AY_STEREO=1). key[1] (H11) toggles it at
+// run time, for machines that already have an AY (128K, +2, add-on).
+//
 // In EXTERNAL_BUS=0 mode, the memory map / I/O map / interrupt semantics
 // are identical to the IcePi port: 64 KiB BRAM with the ROM preloaded and
 // write-protected below 0x2000, 68B50 ACIA shim at ports 0x80/0x81 (Tiny
@@ -38,12 +45,18 @@ module top #(
     parameter BAUD     = 115_200,
     parameter ROM_FILE = "rom.mem",
     parameter ROM_PROTECT_TOP = 16'h2000,       // NASCOM 4.7 ROM is 0x0000-0x1FD9
-    parameter EXTERNAL_BUS = 1'b1               // 1: J3 is the live CPU bus; 0: internal BASIC SoC
+    parameter EXTERNAL_BUS = 1'b1,              // 1: J3 is the live CPU bus; 0: internal BASIC SoC
+    parameter AY_ENABLE = 1'b1,                 // 1: built-in AY on the external bus (zx_ay.v)
+    parameter AY_STEREO = 1'b0                  // audio_l/r: 0 both A+B+C, 1 A+B/2 / C+B/2
 ) (
     input  wire       clk,       // 50 MHz crystal (E2)
     input  wire       uart_rx,   // BL616 -> FPGA serial (B3)
     output wire       uart_tx,   // FPGA -> BL616 serial (C3)
     input  wire [1:0] key,       // push-buttons, ACTIVE HIGH (H10, H11)
+
+    // AY audio, sigma-delta at 30 MHz: RC low-pass each pin (see README).
+    output wire       audio_l,
+    output wire       audio_r,
 
     // Z80-compatible external bus on J3. Address/control/data drivers release
     // while the core's internal BUSACK is asserted, and z80_d is also released
@@ -298,6 +311,51 @@ module top #(
     assign z80_rfsh_n   = header_bus_owned ? rfsh_n     : 1'bz;
     assign z80_halt_n   = EXTERNAL_BUS ? halt_n         : 1'bz;
 
+    // ---- AY-3-8912 (ZX Spectrum 128 ports) ----
+    // key[1] toggles the AY: synchronized, ~35 ms debounce lockout after
+    // each change. Starts enabled.
+    reg [1:0]  ay_key_sync = 2'b00;
+    reg        ay_key_state = 1'b0;
+    reg [19:0] ay_key_lock = 20'd0;
+    reg        ay_on = 1'b1;
+    always @(posedge clk_sampler) begin
+        ay_key_sync <= {ay_key_sync[0], key[1]};
+        if (ay_key_lock != 0)
+            ay_key_lock <= ay_key_lock - 1'b1;
+        else if (ay_key_sync[1] != ay_key_state) begin
+            ay_key_state <= ay_key_sync[1];
+            ay_key_lock  <= 20'hFFFFF;
+            if (ay_key_sync[1]) ay_on <= !ay_on;
+        end
+    end
+    // cpu_reset_n mixes clk_cpu-domain board reset with sampler-domain
+    // terms; resynchronize it for the AY's synchronous reset.
+    reg [1:0] ay_reset_sync = 2'b00;
+    always @(posedge clk_sampler) ay_reset_sync <= {ay_reset_sync[0], cpu_reset_n};
+
+    wire       ay_rd_active;
+    wire [7:0] ay_rd_data;
+    wire       ay_l, ay_r, ay_mono;
+    zx_ay ay (
+        .clk        (clk_sampler),
+        .reset_n    (ay_reset_sync[1]),
+        .clk_edge   (z80_clk_edge),
+        .enable     (EXTERNAL_BUS && AY_ENABLE && ay_on),
+        .addr       (addr),
+        .data_out   (data_out),
+        .m1_n       (m1_n),
+        .iorq_n     (iorq_n),
+        .rd_n       (rd_n),
+        .wr_n       (wr_n),
+        .rd_active  (ay_rd_active),
+        .rd_data    (ay_rd_data),
+        .audio_l    (ay_l),
+        .audio_r    (ay_r),
+        .audio_mono (ay_mono)
+    );
+    assign audio_l = AY_STEREO ? ay_l : ay_mono;
+    assign audio_r = AY_STEREO ? ay_r : ay_mono;
+
     // ---- 64 KiB block RAM, ROM image preloaded at configuration ----
     reg [7:0] ram [0:65535];
     initial $readmemh(ROM_FILE, ram);
@@ -398,8 +456,9 @@ module top #(
     assign soc_int_n = ((rie && rx_avail) || (tie && tx_ready)) ? 1'b0 : 1'b1;
 
     // Data-bus input mux. INTA in IM 1 ignores the bus; 0xFF = RST 38h.
+    // IN 0xFFFD is answered internally; z80_d stays released (a read).
     always @(*) begin
-        if (EXTERNAL_BUS)     data_in = z80_d;
+        if (EXTERNAL_BUS)     data_in = ay_rd_active ? ay_rd_data : z80_d;
         else if (inta_active) data_in = 8'hFF;
         else if (iord_active) data_in = io_dout;
         else                  data_in = ram_dout;
