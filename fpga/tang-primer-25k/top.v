@@ -236,6 +236,13 @@ module top #(
     reg [1:0] z80_int_sync    = 2'b11;
     reg [1:0] z80_nmi_sync    = 2'b11;
     reg [1:0] z80_busreq_sync = 2'b11;
+    // The data bus gets one register stage. Raw, each pin fanned out to
+    // many core flip-flops with build-dependent routing skew; a byte that
+    // changes near the sampling edge could then be captured inconsistently
+    // (seen as P&R-dependent crashes on the RP2350 driver). One stage keeps
+    // the sample 33-66 ns after the CLK edge, as before, but makes every
+    // consumer see the same value.
+    reg [7:0] z80_d_q = 8'hFF;
     reg       z80_clk_ready = 1'b0;
     reg [2:0] z80_reset_sync = 3'b000;
     wire external_reset_n = board_reset_n && z80_reset_n;
@@ -251,6 +258,7 @@ module top #(
         z80_int_sync    <= {z80_int_sync[0],    z80_int_n};
         z80_nmi_sync    <= {z80_nmi_sync[0],    z80_nmi_n};
         z80_busreq_sync <= {z80_busreq_sync[0], z80_busreq_n};
+        z80_d_q         <= z80_d;
         if (!external_reset_n || !z80_reset_sync[2])
             z80_clk_ready <= 1'b0;
         else if ((z80_clk_sync[2] ^ z80_clk_sync[1]) && z80_clk_sync[1])
@@ -500,7 +508,7 @@ module top #(
     // Data-bus input mux. INTA in IM 1 ignores the bus; 0xFF = RST 38h.
     // IN 0xFFFD is answered internally; z80_d stays released (a read).
     always @(*) begin
-        if (EXTERNAL_BUS)     data_in = ay_rd_active ? ay_rd_data : z80_d;
+        if (EXTERNAL_BUS)     data_in = ay_rd_active ? ay_rd_data : z80_d_q;
         else if (inta_active) data_in = 8'hFF;
         else if (iord_active) data_in = io_dout;
         else                  data_in = ram_dout;
