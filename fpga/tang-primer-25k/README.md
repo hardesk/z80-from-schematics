@@ -101,8 +101,11 @@ never ground the speaker minus of a class-D (bridged) amp.
 
 ### Bus log on the USB serial port
 
-In the external-bus build the dock's USB-UART (115200 8N1) carries a log of
-the Spectrum's I/O bus (`bus_log.v`) instead of the BASIC console:
+Built with `make BUS_LOG=1` (off by default), the external-bus build sends
+a log of the Spectrum's I/O bus (`bus_log.v`) on the dock's USB-UART
+(115200 8N1). Keep it for debugging: software that polls I/O in a tight
+loop (the 128K editor) keeps it at full rate, and that has stalled the
+dock's BL616 USB bridge until the dock was replugged.
 
     AYDBG              once after configuration — the bitstream is running
     W pppp dd          every I/O write (port, data)

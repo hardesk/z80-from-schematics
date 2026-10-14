@@ -50,7 +50,8 @@ module top #(
     parameter AY_ENABLE = 1'b1,                 // 1: built-in AY on the external bus (zx_ay.v)
     parameter AY_STEREO = 1'b0,                 // audio_l/r: 0 both A+B+C, 1 A+B/2 / C+B/2
     parameter AY_CLK_FROM_CPU = 1'b0,           // AY clock: 0 fixed 1.77345 MHz, 1 Z80 CLK / 2
-    parameter SAMPLER_HZ = 30_000_000           // clk_sampler (sim: the 50 MHz crystal)
+    parameter SAMPLER_HZ = 30_000_000,          // clk_sampler (sim: the 50 MHz crystal)
+    parameter BUS_LOG = 1'b0                    // 1: I/O bus log on the UART (bus_log.v)
 ) (
     input  wire       clk,       // 50 MHz crystal (E2)
     input  wire       uart_rx,   // BL616 -> FPGA serial (B3)
@@ -394,9 +395,13 @@ module top #(
         .tx(soc_uart_tx), .busy(tx_busy)
     );
 
-    // External-bus mode has no SoC console: the serial port carries an
-    // I/O bus log instead (bus_log.v).
+    // External-bus mode has no SoC console: with BUS_LOG the serial port
+    // carries an I/O bus log (bus_log.v), otherwise it idles high. Off by
+    // default: busy software (the 128K editor polls the AY and 7FFD in its
+    // main loop) keeps the log at full rate, which has stalled the dock's
+    // BL616 USB bridge until a replug.
     wire log_tx;
+    generate if (BUS_LOG) begin : g_log
     bus_log #(.CLK_HZ(SAMPLER_HZ), .BAUD(BAUD)) log (
         .clk         (clk_sampler),
         .reset_n     (pll_lock),
@@ -415,6 +420,9 @@ module top #(
         .clk_edge    (z80_clk_edge),
         .tx          (log_tx)
     );
+    end else begin : g_nolog
+    assign log_tx = 1'b1;
+    end endgenerate
     assign uart_tx = EXTERNAL_BUS ? log_tx : soc_uart_tx;
 
     // ---- RX FIFO (32 deep) ----

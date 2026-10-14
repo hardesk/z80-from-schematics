@@ -7,6 +7,7 @@
 #   make sim_ay  iverilog: external-bus AY test (ports, readback, pitch, mix)
 #   make AY_STEREO=1  ABC stereo on the audio pins (default 0: mono on both)
 #   make AY_CLK_FROM_CPU=1  AY clock = Z80 CLK / 2 (default: fixed 1.77345 MHz)
+#   make BUS_LOG=1  I/O bus log on the USB serial port (debug; default off)
 #   make prog    load bitstream to SRAM (lost on power-cycle)
 #   make flash   write bitstream to SPI flash (persistent)
 #   make timing  show nextpnr's max-frequency summary
@@ -34,7 +35,9 @@ AY_STEREO ?= 0
 # AY clock: 0 = fixed 1.77345 MHz (any host Z80 clock, e.g. the RP2350
 # driver), 1 = Z80 CLK / 2 as wired in a real Spectrum 128
 AY_CLK_FROM_CPU ?= 0
-AY_CFG := $(AY_STEREO)$(AY_CLK_FROM_CPU)
+# I/O bus log on the dock's USB serial port (bus_log.v), for debugging
+BUS_LOG ?= 0
+AY_CFG := $(AY_STEREO)$(AY_CLK_FROM_CPU)$(BUS_LOG)
 
 CORE_SRCS := $(ROOT)/rtl/z80_core.v $(ROOT)/rtl/z80_pla.v \
              $(ROOT)/rtl/z80_alu.v  $(ROOT)/rtl/z80_timing.v
@@ -99,7 +102,7 @@ $(BUILD)/ay_cfg.$(AY_CFG):
 $(BUILD)/top.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok $(BUILD)/ay_cfg.$(AY_CFG)
 	rm -f $@
 	cd $(BUILD) && $(YOSYS) -q -p \
-	  'read_verilog -Isrc $(addprefix src/,$(SRC_NAMES)); chparam -set AY_STEREO $(AY_STEREO) -set AY_CLK_FROM_CPU $(AY_CLK_FROM_CPU) top; hierarchy -top top; proc; async2sync; synth_gowin -top top -family gw5a -nolutram -json top.json' \
+	  'read_verilog -Isrc $(addprefix src/,$(SRC_NAMES)); chparam -set AY_STEREO $(AY_STEREO) -set AY_CLK_FROM_CPU $(AY_CLK_FROM_CPU) -set BUS_LOG $(BUS_LOG) top; hierarchy -top top; proc; async2sync; synth_gowin -top top -family gw5a -nolutram -json top.json' \
 	  2>&1 | tee yosys.log | tail -20
 	@test -f $@ || { echo "yosys failed, see $(BUILD)/yosys.log"; exit 1; }
 
