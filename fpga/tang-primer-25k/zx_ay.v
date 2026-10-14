@@ -12,17 +12,24 @@
 // are levels for the whole IORQ cycle, not pulses: every core bus output
 // is a register in the same clock domain, so the decode cannot glitch.
 //
-// Clock: on a 128K the AY clock is the CPU clock / 2 (1.7734 MHz); on a
-// 48K the same divide gives 1.75 MHz, the clock used by most 48K AY add-ons.
-// The AY prescaler (/8) then makes the core's tick every 16 Z80 clocks =
-// every 32 Z80 CLK edges, as counted from z80_clk_edge in the sampler domain.
+// Clock (AY_CLK_FROM_CPU):
+//   0 (default) a fixed AY_CLK_HZ (1.77345 MHz, the 128K's) from a 32-bit
+//     phase accumulator on the sampler clock -- crystal-stable whatever the
+//     host's Z80 CLK is (e.g. the RP2350 driver's 5 MHz). Error < 0.01 Hz;
+//     ticks land on sampler edges (+-33 ns jitter on a 4.5 us tick).
+//   1 Z80 CLK / 2, as wired in a real 128K (1.7734 MHz at 3.5469 MHz; 48K
+//     timing gives 1.75 MHz like most 48K add-ons). The core's /8 prescaler
+//     tick is then every 32 Z80 CLK edges.
 //
 // Output: ABC stereo (L = A + B/2, R = C + B/2, both scaled x2 to stay
 // integer) and their mono sum, each as a first-order sigma-delta bitstream
 // at the sampler clock (30 MHz). An RC low-pass on the pin is the DAC.
 
 module zx_ay #(
-    parameter EDGES_PER_TICK = 32           // Z80 CLK edges per AY prescaler tick
+    parameter CLK_HZ          = 30_000_000, // clk (sampler) frequency
+    parameter AY_CLK_HZ       = 1_773_450,  // fixed AY input clock
+    parameter AY_CLK_FROM_CPU = 1'b0,       // 1: AY clock = Z80 CLK / 2 instead
+    parameter EDGES_PER_TICK  = 32          // Z80 CLK edges per prescaler tick
 ) (
     input  wire        clk,                 // core host clock (clk_sampler)
     input  wire        reset_n,             // Spectrum /RESET also resets the AY
@@ -49,13 +56,22 @@ module zx_ay #(
     wire bdir = sel && !wr_n;
     wire bc1  = sel && addr[14] && (!wr_n || !rd_n);
 
-    // ---- AY clock: one prescaler tick per EDGES_PER_TICK Z80 CLK edges ----
+    // ---- AY prescaler tick (AY clock / 8) ----
+    // Fixed: the accumulator overflows AY_CLK_HZ/8 times a second.
+    localparam [63:0] PHASE_INC =
+        (((64'd1 << 32) * AY_CLK_HZ) + 4 * CLK_HZ) / (8 * CLK_HZ);
+    reg [32:0] phase = 33'd0;
+    // From the CPU: one tick per EDGES_PER_TICK Z80 CLK edges.
     reg [$clog2(EDGES_PER_TICK)-1:0] edge_cnt = 0;
     reg ay_ce = 1'b0;
     always @(posedge clk) begin
         ay_ce <= 1'b0;
         if (!reset_n) begin
             edge_cnt <= 0;
+            phase    <= 33'd0;
+        end else if (!AY_CLK_FROM_CPU) begin
+            phase <= {1'b0, phase[31:0]} + PHASE_INC[32:0];
+            ay_ce <= phase[32];
         end else if (clk_edge) begin
             edge_cnt <= edge_cnt + 1'b1;
             if (edge_cnt == EDGES_PER_TICK - 1) begin

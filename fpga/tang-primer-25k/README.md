@@ -63,7 +63,7 @@ AY music. The chip is rejunity's AY-3-8913 core
 | | |
 |---|---|
 | Ports | `OUT (0xFFFD)` select register, `OUT (0xBFFD)` write, `IN (0xFFFD)` read (128K partial decode: A15, A14, A1) |
-| Clock | Z80 CLK / 2 — 1.7734 MHz on 128K timing, 1.75 MHz on a 48K |
+| Clock | fixed 1.77345 MHz (the 128K's AY clock) from the crystal, whatever the host's Z80 CLK — e.g. the RP2350 driver's 5 MHz. `make AY_CLK_FROM_CPU=1` uses Z80 CLK / 2 instead, as wired in a real 128K |
 | Readback | answered inside the FPGA; J3's data bus is never driven on reads. Unused register bits read as 0, like a real AY |
 | key[1] (H11) | toggles the AY on/off (starts on; no visible feedback — the bus log's status shows it) — use *off* on a 128K/+2 or with an AY add-on, which already answer these ports |
 | Build switches | `AY_ENABLE` (`top.v`); `make AY_STEREO=1` for ABC stereo |
@@ -117,7 +117,7 @@ Spectrum reset, like the real chip.
 
     screen /dev/cu.usbserial-*1 115200
 
-Quick check from 48K BASIC (≈547 Hz tone on A, then read R8 back → 15;
+Quick check from BASIC (≈554 Hz tone on A, then read R8 back → 15;
 silence with `OUT 65533,8: OUT 49149,0`):
 
     OUT 65533,7: OUT 49149,62

@@ -6,6 +6,7 @@
 #   make sim_real  same at true 115200 pacing (exercises TIE path)
 #   make sim_ay  iverilog: external-bus AY test (ports, readback, pitch, mix)
 #   make AY_STEREO=1  ABC stereo on the audio pins (default 0: mono on both)
+#   make AY_CLK_FROM_CPU=1  AY clock = Z80 CLK / 2 (default: fixed 1.77345 MHz)
 #   make prog    load bitstream to SRAM (lost on power-cycle)
 #   make flash   write bitstream to SPI flash (persistent)
 #   make timing  show nextpnr's max-frequency summary
@@ -30,6 +31,10 @@ ROM_HEX  ?= $(ROOT)/tests/basic/nascom_basic_4_7_rc2014.hex
 # AY audio pins: 0 = A+B+C mono on both (MuseLab PMOD-AUDIO speaker),
 # 1 = ABC stereo (L = A+B/2, R = C+B/2) for a stereo amp
 AY_STEREO ?= 0
+# AY clock: 0 = fixed 1.77345 MHz (any host Z80 clock, e.g. the RP2350
+# driver), 1 = Z80 CLK / 2 as wired in a real Spectrum 128
+AY_CLK_FROM_CPU ?= 0
+AY_CFG := $(AY_STEREO)$(AY_CLK_FROM_CPU)
 
 CORE_SRCS := $(ROOT)/rtl/z80_core.v $(ROOT)/rtl/z80_pla.v \
              $(ROOT)/rtl/z80_alu.v  $(ROOT)/rtl/z80_timing.v
@@ -86,15 +91,15 @@ $(BUILD)/tang_primer_25k.cst: tang_primer_25k.cst
 # the core's async-assert reset constants conflict with FF init values,
 # and the POR holds reset for thousands of clocks so sync semantics
 # are equivalent.
-$(BUILD)/ay_stereo.$(AY_STEREO):
+$(BUILD)/ay_cfg.$(AY_CFG):
 	@mkdir -p $(BUILD)
-	rm -f $(BUILD)/ay_stereo.*
+	rm -f $(BUILD)/ay_cfg.* $(BUILD)/ay_stereo.*
 	touch $@
 
-$(BUILD)/top.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok $(BUILD)/ay_stereo.$(AY_STEREO)
+$(BUILD)/top.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok $(BUILD)/ay_cfg.$(AY_CFG)
 	rm -f $@
 	cd $(BUILD) && $(YOSYS) -q -p \
-	  'read_verilog -Isrc $(addprefix src/,$(SRC_NAMES)); chparam -set AY_STEREO $(AY_STEREO) top; hierarchy -top top; proc; async2sync; synth_gowin -top top -family gw5a -nolutram -json top.json' \
+	  'read_verilog -Isrc $(addprefix src/,$(SRC_NAMES)); chparam -set AY_STEREO $(AY_STEREO) -set AY_CLK_FROM_CPU $(AY_CLK_FROM_CPU) top; hierarchy -top top; proc; async2sync; synth_gowin -top top -family gw5a -nolutram -json top.json' \
 	  2>&1 | tee yosys.log | tail -20
 	@test -f $@ || { echo "yosys failed, see $(BUILD)/yosys.log"; exit 1; }
 
@@ -140,11 +145,12 @@ sim_real:
 # model -- mono and stereo mixes, and the AY built out (AY_ENABLE=0) ----
 IVERILOG ?= iverilog
 VVP      ?= vvp
-AY_SIMS  := mono stereo off
+AY_SIMS  := mono stereo off cpuclk
 
 $(BUILD)/tb_zx_ay_%.vvp: $(BUILD)/src tb_zx_ay.v
 	cd $(BUILD) && $(IVERILOG) -g2012 -Isrc -o $(notdir $@) \
 	  $(if $(filter stereo,$*),-DAY_STEREO) $(if $(filter off,$*),-DAY_OFF) \
+	  $(if $(filter cpuclk,$*),-DAY_CPU_CLK) \
 	  $(addprefix src/,$(SRC_NAMES)) ../tb_zx_ay.v
 
 sim_ay: $(foreach v,$(AY_SIMS),$(BUILD)/tb_zx_ay_$(v).vvp) $(BUILD)/rom.mem

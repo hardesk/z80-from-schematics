@@ -29,7 +29,8 @@
 // should not exceed 10 MHz, ensuring each half-cycle is observed reliably.
 //
 // AY_ENABLE adds a ZX Spectrum 128-style AY-3-8912 (zx_ay.v) to the
-// external-bus build: ports 0xFFFD/0xBFFD, clocked at Z80 CLK / 2,
+// external-bus build: ports 0xFFFD/0xBFFD, clocked at a fixed 1.77345 MHz
+// (or Z80 CLK / 2 with AY_CLK_FROM_CPU=1, as wired in a real 128K),
 // sigma-delta audio on two PMOD pins -- the A+B+C mono mix on both
 // (AY_STEREO=0, for single-speaker boards fed from one pin) or ABC stereo
 // (AY_STEREO=1). key[1] (H11) toggles it at
@@ -48,6 +49,7 @@ module top #(
     parameter EXTERNAL_BUS = 1'b1,              // 1: J3 is the live CPU bus; 0: internal BASIC SoC
     parameter AY_ENABLE = 1'b1,                 // 1: built-in AY on the external bus (zx_ay.v)
     parameter AY_STEREO = 1'b0,                 // audio_l/r: 0 both A+B+C, 1 A+B/2 / C+B/2
+    parameter AY_CLK_FROM_CPU = 1'b0,           // AY clock: 0 fixed 1.77345 MHz, 1 Z80 CLK / 2
     parameter SAMPLER_HZ = 30_000_000           // clk_sampler (sim: the 50 MHz crystal)
 ) (
     input  wire       clk,       // 50 MHz crystal (E2)
@@ -344,7 +346,7 @@ module top #(
     wire       ay_rd_active;
     wire [7:0] ay_rd_data;
     wire       ay_l, ay_r, ay_mono;
-    zx_ay ay (
+    zx_ay #(.CLK_HZ(SAMPLER_HZ), .AY_CLK_FROM_CPU(AY_CLK_FROM_CPU)) ay (
         .clk        (clk_sampler),
         .reset_n    (ay_reset_sync[1]),
         .clk_edge   (z80_clk_edge),

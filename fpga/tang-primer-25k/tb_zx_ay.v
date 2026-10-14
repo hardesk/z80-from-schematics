@@ -8,8 +8,9 @@
 //
 //   1. readback: R8=0F, R1 (written F0) = 00 (AY masks unused bits),
 //      R0=02, and IN 0xBFFD = 55 (not an AY read port)
-//   2. pitch: channel A, period 2 -> toggles every 2 AY ticks = every
-//      32 Z80 CLKs (AY clock = Z80 CLK / 2, prescaler /8)
+//   2. pitch: channel A, period 2 -> toggles every 2 AY ticks (prescaler
+//      /8): every 9.0219 us at the fixed 1.77345 MHz AY clock, or with
+//      -DAY_CPU_CLK (AY clock = Z80 CLK / 2) every 32 Z80 CLKs
 //   3. mix: tone A at volume 15. Stereo (-DAY_STEREO): L ~ 0.249
 //      (2*255/1024 x 50%), R = 0 (B and C silent). Mono (default): both
 //      pins carry A+B+C ~ 0.125 (255/1024 x 50%).
@@ -24,6 +25,11 @@ module tb_zx_ay;
     localparam AY_ENABLE = 1'b0;
 `else
     localparam AY_ENABLE = 1'b1;
+`endif
+`ifdef AY_CPU_CLK
+    localparam AY_CLK_FROM_CPU = 1'b1;
+`else
+    localparam AY_CLK_FROM_CPU = 1'b0;
 `endif
 `ifdef AY_STEREO
     localparam AY_STEREO = 1'b1;
@@ -43,7 +49,8 @@ module tb_zx_ay;
     wire m1_n, mreq_n, iorq_n, rd_n, wr_n, rfsh_n, halt_n;
     wire audio_l, audio_r;
 
-    top #(.EXTERNAL_BUS(1'b1), .AY_ENABLE(AY_ENABLE), .AY_STEREO(AY_STEREO)) dut (
+    top #(.EXTERNAL_BUS(1'b1), .AY_ENABLE(AY_ENABLE), .AY_STEREO(AY_STEREO),
+         .AY_CLK_FROM_CPU(AY_CLK_FROM_CPU), .SAMPLER_HZ(50_000_000)) dut (
         .clk(clk), .uart_rx(1'b1), .uart_tx(), .key(2'b00),
         .audio_l(audio_l), .audio_r(audio_r),
         .z80_clk(z80_clk), .z80_a(a), .z80_d(d),
@@ -115,12 +122,23 @@ module tb_zx_ay;
         end
     endtask
 
-    // Z80 CLKs between channel A tone flips
+    // Channel A tone flips: Z80 CLKs apart (CPU clock) or ns apart (fixed:
+    // 2 ticks x 8 / 1.77345 MHz = 9021.9 ns, +-1 sampler clock of jitter)
+    localparam real FLIP_NS = 2.0 * 8.0 * 1.0e9 / 1_773_450.0;
     integer zclk = 0, last_flip = -1, flips = 0, flip_bad = 0;
+    real    t_last = -1.0, t_first = 0.0, t_now;
     always @(posedge z80_clk) zclk = zclk + 1;
     always @(dut.ay.ay.tone_A) if (halt_n === 1'b0) begin
-        if (last_flip >= 0 && zclk - last_flip != 32) flip_bad = flip_bad + 1;
+        t_now = $realtime;
+        if (AY_CLK_FROM_CPU) begin
+            if (last_flip >= 0 && zclk - last_flip != 32) flip_bad = flip_bad + 1;
+        end else if (t_last >= 0.0) begin
+            if (t_now - t_last < FLIP_NS - 25.0 || t_now - t_last > FLIP_NS + 25.0)
+                flip_bad = flip_bad + 1;
+        end else
+            t_first = t_now;
         last_flip = zclk;
+        t_last = t_now;
         flips = flips + 1;
     end
 
@@ -158,7 +176,15 @@ module tb_zx_ay;
 
         if (AY_ENABLE) begin
             if (flips < 100 || flip_bad != 0) begin
-                $display("FAIL: tone A should flip every 32 Z80 CLKs"); errors = errors + 1;
+                $display("FAIL: tone A flip interval"); errors = errors + 1;
+            end
+            if (!AY_CLK_FROM_CPU) begin
+                $display("mean flip interval %0.2f ns (expected %0.2f)",
+                         (t_last - t_first) / (flips - 1), FLIP_NS);
+                if ((t_last - t_first) / (flips - 1) < FLIP_NS * 0.999 ||
+                    (t_last - t_first) / (flips - 1) > FLIP_NS * 1.001) begin
+                    $display("FAIL: mean AY pitch off"); errors = errors + 1;
+                end
             end
             if (AY_STEREO) begin
                 if (fl < 0.235 || fl > 0.263) begin
