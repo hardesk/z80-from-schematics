@@ -34,13 +34,13 @@ AY_STEREO ?= 0
 CORE_SRCS := $(ROOT)/rtl/z80_core.v $(ROOT)/rtl/z80_pla.v \
              $(ROOT)/rtl/z80_alu.v  $(ROOT)/rtl/z80_timing.v
 CORE_INCS := $(ROOT)/rtl/z80_defs.vh
-SOC_SRCS  := top.v zx_ay.v $(ICEPI)/uart.v
+SOC_SRCS  := top.v zx_ay.v bus_log.v $(ICEPI)/uart.v
 
 # AY-3-8913 core: git submodule (git submodule update --init)
 AY_DIR    := ../third_party/ay-3-8913/src
 AY_SRCS   := $(addprefix $(AY_DIR)/,ay8913_core.v tone.v noise.v envelope.v \
              signal_edge.v attenuation.v pwm.v)
-SRC_NAMES := z80_core.v z80_pla.v z80_alu.v z80_timing.v top.v zx_ay.v uart.v \
+SRC_NAMES := z80_core.v z80_pla.v z80_alu.v z80_timing.v top.v zx_ay.v bus_log.v uart.v \
              $(notdir $(AY_SRCS))
 
 YOSYS      := $(abspath $(VENV))/bin/yowasp-yosys

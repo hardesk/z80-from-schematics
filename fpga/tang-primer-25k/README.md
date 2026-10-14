@@ -65,17 +65,16 @@ AY music. The chip is rejunity's AY-3-8913 core
 | Ports | `OUT (0xFFFD)` select register, `OUT (0xBFFD)` write, `IN (0xFFFD)` read (128K partial decode: A15, A14, A1) |
 | Clock | Z80 CLK / 2 — 1.7734 MHz on 128K timing, 1.75 MHz on a 48K |
 | Readback | answered inside the FPGA; J3's data bus is never driven on reads. Unused register bits read as 0, like a real AY |
-| key[1] (H11) | toggles the AY on/off (starts on) — use *off* on a 128K/+2 or with an AY add-on, which already answer these ports |
+| key[1] (H11) | toggles the AY on/off (starts on; no visible feedback — the bus log's status shows it) — use *off* on a 128K/+2 or with an AY add-on, which already answer these ports |
 | Build switches | `AY_ENABLE` (`top.v`); `make AY_STEREO=1` for ABC stereo |
 
 Audio leaves as two 30 MHz sigma-delta bitstreams (0/3.3 V) on one dock
-PMOD (balls from apicula's `primer25k.cst` — check against the dock
-schematic which physical PMOD that is):
+PMOD:
 
 | PMOD pin | Ball | `AY_STEREO=0` (default) | `AY_STEREO=1` |
 |---|---|---|---|
-| 1 (IO0) | C11 | `audio_l` = A + B + C | `audio_l` = A + B/2 |
-| 2 (IO1) | B11 | `audio_r` = A + B + C | `audio_r` = C + B/2 |
+| 1 (IO0) | D11 | `audio_l` = A + B + C | `audio_l` = A + B/2 |
+| 2 (IO1) | G11 | `audio_r` = A + B + C | `audio_r` = C + B/2 |
 | 5, 11 | — | GND | GND |
 
 **MuseLab PMOD-AUDIO v1.2** (iCESugar, "MUSE" silk) plugs straight in. Its
@@ -100,10 +99,31 @@ Peak level is about 2.5 Vpp, which is hot for a line input; start with
 the amp's volume low. Never drive a speaker from a PMOD pin directly, and
 never ground the speaker minus of a class-D (bridged) amp.
 
-Quick check from 48K BASIC (tone on A, then read R8 back → 15):
+### Bus log on the USB serial port
 
-    OUT 65533,7: OUT 49149,62: OUT 65533,8: OUT 49149,15
-    OUT 65533,0: OUT 49149,200: OUT 65533,1: OUT 49149,0
+In the external-bus build the dock's USB-UART (115200 8N1) carries a log of
+the Spectrum's I/O bus (`bus_log.v`) instead of the BASIC console:
+
+    AYDBG              once after configuration — the bitstream is running
+    W pppp dd          every I/O write (port, data)
+    R pppp dd a|-      reads from odd ports; a = the AY answered
+    S ff cccc nn       ~1/s: flags, I/O cycles/s, dropped events
+
+Flags `ff`: bit 0 AY on (key[1]), 1 AY out of reset, 2 key[1] level,
+3 CPU out of reset, 4 Z80 CLK seen. Idle at the BASIC prompt it reads
+`S 1B 0190 00` — 400 I/O cycles/s is the ROM's keyboard scan (the
+ULA's even ports aren't logged). The AY's registers clear on every
+Spectrum reset, like the real chip.
+
+    screen /dev/cu.usbserial-*1 115200
+
+Quick check from 48K BASIC (≈547 Hz tone on A, then read R8 back → 15;
+silence with `OUT 65533,8: OUT 49149,0`):
+
+    OUT 65533,7: OUT 49149,62
+    OUT 65533,8: OUT 49149,15
+    OUT 65533,0: OUT 49149,200
+    OUT 65533,1: OUT 49149,0
     OUT 65533,8: PRINT IN 65533
 
 ## Simulation

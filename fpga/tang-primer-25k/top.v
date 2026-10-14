@@ -47,7 +47,8 @@ module top #(
     parameter ROM_PROTECT_TOP = 16'h2000,       // NASCOM 4.7 ROM is 0x0000-0x1FD9
     parameter EXTERNAL_BUS = 1'b1,              // 1: J3 is the live CPU bus; 0: internal BASIC SoC
     parameter AY_ENABLE = 1'b1,                 // 1: built-in AY on the external bus (zx_ay.v)
-    parameter AY_STEREO = 1'b0                  // audio_l/r: 0 both A+B+C, 1 A+B/2 / C+B/2
+    parameter AY_STEREO = 1'b0,                 // audio_l/r: 0 both A+B+C, 1 A+B/2 / C+B/2
+    parameter SAMPLER_HZ = 30_000_000           // clk_sampler (sim: the 50 MHz crystal)
 ) (
     input  wire       clk,       // 50 MHz crystal (E2)
     input  wire       uart_rx,   // BL616 -> FPGA serial (B3)
@@ -313,14 +314,21 @@ module top #(
 
     // ---- AY-3-8912 (ZX Spectrum 128 ports) ----
     // key[1] toggles the AY: synchronized, ~35 ms debounce lockout after
-    // each change. Starts enabled.
+    // each change. Starts enabled. The first lockout period after
+    // configuration only learns the button's idle level, so a pin that
+    // reads high at power-on cannot switch the AY off by itself.
     reg [1:0]  ay_key_sync = 2'b00;
     reg        ay_key_state = 1'b0;
-    reg [19:0] ay_key_lock = 20'd0;
+    reg [19:0] ay_key_lock = 20'hFFFFF;
+    reg        ay_key_armed = 1'b0;
     reg        ay_on = 1'b1;
     always @(posedge clk_sampler) begin
         ay_key_sync <= {ay_key_sync[0], key[1]};
-        if (ay_key_lock != 0)
+        if (!ay_key_armed) begin
+            ay_key_state <= ay_key_sync[1];
+            if (ay_key_lock != 0) ay_key_lock <= ay_key_lock - 1'b1;
+            else                  ay_key_armed <= 1'b1;
+        end else if (ay_key_lock != 0)
             ay_key_lock <= ay_key_lock - 1'b1;
         else if (ay_key_sync[1] != ay_key_state) begin
             ay_key_state <= ay_key_sync[1];
@@ -378,10 +386,34 @@ module top #(
         .clk(clk_cpu), .reset_n(board_reset_n), .rx(uart_rx), .rx_sync(uart_rx_s),
         .valid(rx_valid), .data(rx_data)
     );
+    wire soc_uart_tx;
     uart_tx #(.CLK_HZ(CORE_HZ), .BAUD(BAUD)) utx (
         .clk(clk_cpu), .reset_n(board_reset_n), .strobe(tx_strobe), .data(tx_data),
-        .tx(uart_tx), .busy(tx_busy)
+        .tx(soc_uart_tx), .busy(tx_busy)
     );
+
+    // External-bus mode has no SoC console: the serial port carries an
+    // I/O bus log instead (bus_log.v).
+    wire log_tx;
+    bus_log #(.CLK_HZ(SAMPLER_HZ), .BAUD(BAUD)) log (
+        .clk         (clk_sampler),
+        .reset_n     (pll_lock),
+        .addr        (addr),
+        .data_out    (data_out),
+        .data_in     (data_in),
+        .m1_n        (m1_n),
+        .iorq_n      (iorq_n),
+        .rd_n        (rd_n),
+        .wr_n        (wr_n),
+        .ay_answered (ay_rd_active),
+        .ay_on       (ay_on),
+        .ay_reset_n  (ay_reset_sync[1]),
+        .key1        (ay_key_sync[1]),
+        .cpu_reset_n (cpu_reset_n),
+        .clk_edge    (z80_clk_edge),
+        .tx          (log_tx)
+    );
+    assign uart_tx = EXTERNAL_BUS ? log_tx : soc_uart_tx;
 
     // ---- RX FIFO (32 deep) ----
     reg [7:0] fifo [0:31];
