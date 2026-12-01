@@ -125,8 +125,13 @@ IO_LOC  "z80_d[7]" H1;
 IO_PORT "z80_d[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 
 // Z80 CLK (J3-22): input in the chip build, driven by the FPGA in the sbc
-// build; the pull-down keeps an unconnected input clock quiet. Then the
-// CPU-driven controls.
+// build; the pull-down keeps an unconnected input clock quiet. HYSTERESIS=ON
+// (the GW5A's only hysteresis setting; GW1N's HIGH/H2L/L2H set no fuses
+// here): without it, when many bus outputs switch on a rising edge, the
+// ground bounce gives the CLK input a spurious extra edge and some
+// falling-edge flops fire 10-20 ns after the rise (RD or refresh MREQ
+// asserting half a T-state early; 13% of ZX boots failing on the zxx-pcb
+// rig, 0 of 464 with it). Then the CPU-driven controls.
 IO_LOC  "z80_clk"      J1;
 IO_LOC  "z80_m1_n"     J7;
 IO_LOC  "z80_mreq_n"   F7;
@@ -135,7 +140,7 @@ IO_LOC  "z80_rd_n"     J10;
 IO_LOC  "z80_wr_n"     F6;
 IO_LOC  "z80_rfsh_n"   H2;
 IO_LOC  "z80_halt_n"   J8;
-IO_PORT "z80_clk"      IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "z80_clk"      IO_TYPE=LVCMOS33 PULL_MODE=DOWN HYSTERESIS=ON DRIVE=8 BANK_VCCIO=3.3;
 IO_PORT "z80_m1_n"     IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 IO_PORT "z80_mreq_n"   IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 IO_PORT "z80_iorq_n"   IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
