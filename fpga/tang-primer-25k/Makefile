@@ -146,10 +146,39 @@ $(BUILD)/ay_cfg.$(AY_CFG):
 	rm -f $(BUILD)/ay_cfg.*
 	touch $@
 
-$(BUILD)/top_%.synth.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok $(BUILD)/ay_cfg.$(AY_CFG)
+# Falling-edge flops: z80_top's samplers and the falling-edge half of every
+# bus pin (44 flops, async reset). synth_gowin -family gw5a legalizes FFs
+# to rising-edge types only, so each became a rising-edge flop behind a LUT
+# clock inverter: a second, fabric-routed clock whose delay depends on
+# placement. On the board that made the chip build seed-dependent (fetches
+# losing a T-state, wrong opcodes latched, or no bus cycles at all) although
+# every seed met timing. NATIVE_NEG_FFS=1 runs synth_gowin's map_ffs step
+# itself, with the same cell set synth_gowin uses for GW5A (DFF and the
+# clock-enable types) but both clock polarities allowed: the flops become
+# DFFNCE/DFFNPE, clocked from clk_z80's global net like the rest of the
+# core. nextpnr-himbaechel and gowin_pack accept them for GW5A.
+# NATIVE_NEG_FFS=0 restores plain synth_gowin.
+NATIVE_NEG_FFS ?= 1
+SYNTH_GOWIN := synth_gowin -top top -family gw5a -nolutram
+ifeq ($(NATIVE_NEG_FFS),1)
+SYNTH_CMD = $(SYNTH_GOWIN) -run :map_ffs; opt_clean; \
+  dfflegalize -cell $$_DFF_?_ 0 -cell $$_DFFE_?P?P_ r -cell $$_SDFFE_?P?P_ r \
+              -cell $$_DLATCH_?_ x -cell $$_DLATCH_?P?_ x; \
+  techmap -map +/gowin/cells_map.v; techmap -map +/gowin/cells_latch.v; opt_expr -mux_undef; simplemap; \
+  $(SYNTH_GOWIN) -run map_luts: -json top_$(STEM).synth.json
+else
+SYNTH_CMD = $(SYNTH_GOWIN) -json top_$(STEM).synth.json
+endif
+
+$(BUILD)/neg_ffs.$(NATIVE_NEG_FFS):
+	@mkdir -p $(BUILD)
+	rm -f $(BUILD)/neg_ffs.*
+	touch $@
+
+$(BUILD)/top_%.synth.json: $(BUILD)/src $(BUILD)/rom.mem $(VENV)/.ok $(BUILD)/ay_cfg.$(AY_CFG) $(BUILD)/neg_ffs.$(NATIVE_NEG_FFS)
 	@rm -f $@
 	cd $(BUILD) && $(YOSYS) $(YOSYS_QUIET) -l yosys_$(STEM).log -p \
-	  'read_verilog -Isrc src/*.v; hierarchy -top top -chparam EXTERNAL_BUS $(EXTBUS_$(STEM)) -chparam ROM_PROTECT_TOP $(ROM_PROTECT_TOP) -chparam AY_STEREO $(AY_STEREO) -chparam AY_CLK_FROM_CPU $(AY_CLK_FROM_CPU); synth_gowin -top top -family gw5a -nolutram -json top_$(STEM).synth.json' \
+	  'read_verilog -Isrc src/*.v; hierarchy -top top -chparam EXTERNAL_BUS $(EXTBUS_$(STEM)) -chparam ROM_PROTECT_TOP $(ROM_PROTECT_TOP) -chparam AY_STEREO $(AY_STEREO) -chparam AY_CLK_FROM_CPU $(AY_CLK_FROM_CPU); $(SYNTH_CMD)' \
 	  2>&1 | $(YOSYS_FILTER)
 	@test -f $@ || { echo "yosys failed, see $(BUILD)/yosys_$(STEM).log"; exit 1; }
 
