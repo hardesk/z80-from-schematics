@@ -97,8 +97,6 @@ module top #(
     // INT, NMI, BUSREQ, RESET are inputs, D is bidirectional, and address /
     // control / data drivers release while the core's internal BUSACK is
     // asserted. sbc build: everything is an output except RESET and NMI.
-    // BUSACK itself is not exposed: its former K8 header pin replaces the
-    // faulty B2/D4 connection.
     inout  wire        z80_clk,     // chip: input; sbc: output
     output wire [15:0] z80_a,
     inout  wire [7:0]  z80_d,
@@ -109,6 +107,7 @@ module top #(
     output wire        z80_wr_n,
     output wire        z80_rfsh_n,
     output wire        z80_halt_n,
+    output wire        z80_busack_n,
     inout  wire        z80_wait_n,  // chip: input; sbc: output (idle high)
     inout  wire        z80_int_n,   // chip: input; sbc: output (the ACIA's /INT)
     input  wire        z80_nmi_n,
@@ -355,8 +354,7 @@ module top #(
     // data_drive, docs/timing.md "Pad drivers"): the address floats in a bus
     // grant and in the RESET idle, MREQ IORQ RD WR in a bus grant, both to
     // the rising edge that starts the held M-cycle; D is driven only while
-    // the CPU drives it; M1 RFSH (and HALT) are always driven. BUSACK is
-    // not brought out: K8 carries D4 instead.
+    // the CPU drives it; M1 RFSH HALT and BUSACK are always driven.
     // sbc: everything out. D shows the byte on the internal bus (the CPU's
     // write data while it drives, otherwise what memory / the ACIA
     // returned); WAIT and BUSREQ idle high, INT is the ACIA's.
@@ -384,6 +382,7 @@ module top #(
         assign z80_busreq_n = 1'b1;
     end endgenerate
     assign z80_halt_n = halt_n;
+    assign z80_busack_n = busack_n;
 
     // ---- AY-3-8912 (ZX Spectrum 128 ports, chip build) ----
     wire       ay_rd_active;

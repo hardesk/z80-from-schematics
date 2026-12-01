@@ -87,21 +87,19 @@ exactly on falling edges (`make bus_controls` at the repo top).
 
 ## J3 header pinout (both builds)
 
-The dock's 2×20 J3. J3-11 is fixed +5 V and J3-12 fixed GND; FPGA ball
-B2 (J3-14) is faulty on this board, so D4 is rerouted to J3-35, which was
-BUSACK's position — **BUSACK is the one Z80 pin not brought out** (37 of
-38). All I/O is 3.3 V and **not 5 V tolerant**; use bidirectional level
+The dock's 2×20 J3. J3-11 is fixed +5 V and J3-12 fixed GND; all 38 other
+Z80 signals are brought out (D4 on J3-14, /BUSACK on J3-35). All I/O is 3.3 V and **not 5 V tolerant**; use bidirectional level
 translators towards a 5 V Z80 system. Full table with FPGA balls in
 `tang_primer_25k.cst`.
 
 | direction | chip build | sbc build |
 |---|---|---|
-| outputs | A0–A15, /M1, /MREQ, /IORQ, /RD, /WR, /RFSH, /HALT | the same, plus CLK (4 MHz), /WAIT (high), /INT (the ACIA's), /BUSREQ (high) |
+| outputs | A0–A15, /M1, /MREQ, /IORQ, /RD, /WR, /RFSH, /HALT, /BUSACK | the same, plus CLK (4 MHz), /WAIT (high), /INT (the ACIA's), /BUSREQ (high) |
 | bidirectional | D0–D7 (driven only while the CPU drives, released on BUSACK) | D0–D7 as outputs: the CPU's write data, otherwise what memory / the ACIA returned |
 | inputs | CLK, /WAIT, /INT, /NMI, /BUSREQ, /RESET | /RESET, /NMI |
 
 In the chip build, address, data and control drivers are released while
-the internal BUSACK is asserted (DMA); /HALT stays driven.
+/BUSACK is asserted (DMA); /HALT and /BUSACK stay driven.
 
 ## sbc details
 
