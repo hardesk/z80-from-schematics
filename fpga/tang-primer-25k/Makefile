@@ -213,10 +213,19 @@ $(BUILD)/seed_%.stamp: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(NEXTPNR_SEED_$*)' | cmp -s - $@ || echo '$(NEXTPNR_SEED_$*)' > $@
 
+# Dual-purpose configuration pins used as header I/O. Without the I2C option
+# the configuration logic keeps B2 (D4; also config D08 / I2C SDA) an input:
+# the RZ80 reads D4 but its writes never drive it. CPU covers the D08 role
+# as well (not tested without it). nextpnr must be told about I2C too
+# (gowin_pack checks that the two agree). E1 (D5, also RDWR_B) is held low
+# by a few kilohms on the board while nobody drives it; no option changes
+# that, and both ends drive it fine.
+DUAL_PURPOSE_AS_GPIO := --sspi_as_gpio --i2c_as_gpio --cpu_as_gpio
+
 $(BUILD)/top_%.pnr.json: $(BUILD)/top_%.synth.json $(BUILD)/tang_primer_25k.cst $(BUILD)/seed_%.stamp
 	@rm -f $@
 	cd $(BUILD) && { $(NEXTPNR) --top top --json top_$(STEM).synth.json --write top_$(STEM).pnr.json \
-	  --device $(DEVICE) --vopt cst=tang_primer_25k.cst --vopt sspi_as_gpio \
+	  --device $(DEVICE) --vopt cst=tang_primer_25k.cst --vopt sspi_as_gpio --vopt i2c_as_gpio \
 	  $(if $(NEXTPNR_SEED_$(STEM)),--seed $(NEXTPNR_SEED_$(STEM))) 2>&1; \
 	  echo $$? > nextpnr_$(STEM).rc; } | tee nextpnr_$(STEM).log | $(NEXTPNR_PROGRESS); \
 	  rc=$$(cat nextpnr_$(STEM).rc); [ "$$rc" = 0 ] || { rm -f top_$(STEM).pnr.json; \
@@ -229,7 +238,7 @@ $(BUILD)/top_%.pnr.json: $(BUILD)/top_%.synth.json $(BUILD)/tang_primer_25k.cst 
 	@test -f $@
 
 $(BUILD)/top_%.fs: $(BUILD)/top_%.pnr.json
-	cd $(BUILD) && $(GOWIN_PACK) --sspi_as_gpio -d $(PACK_DEV) -o top_$(STEM).fs top_$(STEM).pnr.json
+	cd $(BUILD) && $(GOWIN_PACK) $(DUAL_PURPOSE_AS_GPIO) -d $(PACK_DEV) -o top_$(STEM).fs top_$(STEM).pnr.json
 
 sbc:  $(BUILD)/top_sbc.fs
 chip: $(BUILD)/top_chip.fs
