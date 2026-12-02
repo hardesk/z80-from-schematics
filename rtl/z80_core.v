@@ -129,6 +129,18 @@ module z80_core (
     reg        halted;
     reg [7:0]  tmp8, tmph;
     reg        nmi_pending, prev_nmi_n, ei_delay, suppress_decode, bus_granted;
+    // NMI edge detect without sampling the live pin twice. prev_nmi_n is
+    // the ONLY flop that takes the asynchronous pin: once two flops took it
+    // on the same edge (prev_nmi_n and nmi_pending, through different
+    // routing), an edge just before a rising clock edge could reach one and
+    // not the other, and the NMI was lost (about 1 in 1400 1 us pulses on
+    // the zxx-pcb rig; tests/bus_dma.py there). An edge in the clock-low half
+    // (high at the falling edge, low at this rising edge) is kept as
+    // nmi_late, the falling-edge sample this rising edge took, and completed
+    // by prev_nmi_n combinationally. nmi_pend is then exactly what
+    // nmi_pending was when it took the pin itself, from the same edge on.
+    reg        nmi_late;
+    wire       nmi_pend = nmi_pending | (nmi_late & ~prev_nmi_n);
     reg        nmi_sampled, int_sampled;  // latched at T_last.P per UM0080
     reg [1:0]  irq_seq;        // 0 none, 1 NMI, 2 INT, 3 HALT-nop
     reg        im0_ins;        // the instruction came from the interrupting device (IM0)
@@ -173,6 +185,7 @@ module z80_core (
     reg [15:0] wzp_v_n;
     reg [2:0]  wzp_kz_n, wzp_kw_n;
     reg        nmi_pending_n, prev_nmi_n_n, ei_delay_n, suppress_decode_n, bus_granted_n;
+    reg        nmi_late_n;
     reg        nmi_sampled_n, int_sampled_n;
     reg        nmi_pending_mid;   // nmi_pending after the clock-high-half edge detect
     reg [1:0]  irq_seq_n;
@@ -330,7 +343,7 @@ module z80_core (
     // (half a T-state before instruction-done sets `halted`), high again
     // from T4.N of the HALT NOP whose end accepts an NMI or INT. The
     // rising edge that started that T-state made the decision
-    // (nmi_pending / int_n_rise / IFF1), so an interrupt pending at the
+    // (nmi_pend / int_n_rise / IFF1), so an interrupt pending at the
     // end of HALT itself never lowers the pin. After instruction-done,
     // the `halted` register takes over. Mirrors cmodel/z80_core.c halt_n
     // driving. Being a clock-low-half event it only appears in the *_neg
@@ -341,7 +354,7 @@ module z80_core (
     wire exec_halt_in_m1 = (eff_exec == `EXEC_HALT)
                         && (((bus_op == `BUSOP_M1) && (t_state == 4'd4)) ||
                             ((bus_op == `BUSOP_INTA) && (t_state == 4'd6)));
-    wire halt_exit = (t_state == m_len) && (nmi_pending | (~int_n_rise & iff1));
+    wire halt_exit = (t_state == m_len) && (nmi_pend | (~int_n_rise & iff1));
     // RESET: HALT rises on the falling edge where RES2 or the special-reset
     // latch sets, and stays high (perfectz80)
     wire halt_rst  = res2_n | sres_n;
@@ -613,7 +626,7 @@ module z80_core (
     // while the instruction writes P/V from it, so P/V reads 0 (perfectz80;
     // an NMI there leaves P/V = IFF2). This is the boundary's decision: no
     // NMI pending, INT low at the last T-state's rising edge, IFF1 set.
-    wire ldair_int = ~nmi_pending & ~int_n_rise & iff1;
+    wire ldair_int = ~nmi_pend & ~int_n_rise & iff1;
     always @* begin
         alu_a = A_cur;
         alu_b = 8'h00;
@@ -1161,9 +1174,9 @@ module z80_core (
         ei_delay_n = ei_delay; suppress_decode_n = suppress_decode;
         bus_granted_n = bus_granted; irq_seq_n = irq_seq; im0_ins_n = im0_ins;
         nmi_sampled_n = nmi_sampled; int_sampled_n = int_sampled;
-        nmi_pending_n = nmi_pending; prev_nmi_n_n = prev_nmi_n;
+        nmi_pending_n = nmi_pend; prev_nmi_n_n = prev_nmi_n; nmi_late_n = 1'b0;
         allow_int = 1'b0;
-        nmi_pending_mid = nmi_pending;
+        nmi_pending_mid = nmi_pend;
         res2_n = res2; sres_n = sres; rst_idle_n = rst_idle; srst_m1_n = srst_m1;
         in_tw_n = stall && !bus_granted;    // the T-state the next edge starts is a Tw
 
@@ -1182,9 +1195,10 @@ module z80_core (
         // in the last idle T-state before the restart is taken (perfectz80;
         // cmodel). res2 is RES2 in this T-state's high half, res2_n from its
         // falling edge on.
-        nmi_pending_mid = nmi_pending | (prev_nmi_n & ~nmi_n_neg & ~res2);
-        prev_nmi_n_n    = nmi_n;
-        nmi_pending_n   = nmi_pending_mid | (nmi_n_neg & ~nmi_n & ~res2_n);
+        nmi_pending_mid = nmi_pend | (prev_nmi_n & ~nmi_n_neg & ~res2);
+        prev_nmi_n_n    = nmi_n;                  // the one flop on the live pin
+        nmi_pending_n   = nmi_pending_mid;
+        nmi_late_n      = nmi_n_neg & ~res2_n;    // with ~prev_nmi_n: the second half's edge
 
         if (rst_idle) begin
             // the T-state ring has stopped: T1 of an M1 at PC (0000) follows
@@ -1205,11 +1219,11 @@ module z80_core (
         // NMI/INT silicon sample point: the rising edge that starts the
         // last T-state of the current M-cycle (Zilog PS0178 Figure 8,
         // TsINT/ThINT; perfectz80): the INT level z80_top latched on that
-        // edge, and the NMI edges seen up to it (nmi_pending as that edge
+        // edge, and the NMI edges seen up to it (nmi_pend as that edge
         // left it). Refreshed once per M-cycle; the last M-cycle's sample
         // is the one the instruction boundary uses to accept.
         if (t_state == m_len && !bus_granted) begin
-            nmi_sampled_n = nmi_pending;
+            nmi_sampled_n = nmi_pend;
             int_sampled_n = ~int_n_rise;
         end
 
@@ -1222,7 +1236,7 @@ module z80_core (
         // holds its NMI flip-flop clear: an NMI edge there is lost, even
         // when NMI then stays low (perfectz80; event sweep nmir_entry).
         // An edge from the handler's first T-state on is kept.
-        if (irq_seq == 2'd1) nmi_pending_n = 1'b0;
+        if (irq_seq == 2'd1) begin nmi_pending_n = 1'b0; nmi_late_n = 1'b0; end
 
         // M1 opcode / INTA vector latch at the end of T2.N. Not while WAIT
         // is holding T2 as a Tw -- the opcode is captured on the rising
@@ -1327,7 +1341,7 @@ module z80_core (
                     // the boundary; that matches Zilog UM0080 NMI/INT timing.
                     if (nmi_sampled_n) begin
                         nmi_sampled_n = 1'b0;
-                        nmi_pending_n = 1'b0;
+                        nmi_pending_n = 1'b0; nmi_late_n = 1'b0;
                         // Silicon-faithful HALT exit (Brewer 2014 /
                         // Woodmass HALT2INT): PC is ALREADY past the HALT
                         // byte. Just clear halted_n; no PC bump.
@@ -1390,7 +1404,7 @@ module z80_core (
             iff1_n = 1'b0; iff2_n = 1'b0; im_n = 2'd0; halted_n = 1'b0;
             prefix_n = `PFX_NONE; irq_seq_n = 2'd0; suppress_decode_n = 1'b0; im0_ins_n = 1'b0;
             ei_delay_n = 1'b0; nmi_sampled_n = 1'b0; int_sampled_n = 1'b0;
-            nmi_pending_n = 1'b0; bus_granted_n = 1'b0; srst_m1_n = 1'b0;
+            nmi_pending_n = 1'b0; nmi_late_n = 1'b0; bus_granted_n = 1'b0; srst_m1_n = 1'b0;
             in_tw_n = 1'b0;
             pend_n = 1'b0; pend1_n = 1'b0; pf16_n = 1'b0; pex_af_n = 1'b0; pex_x_n = 1'b0; pex_dh_n = 1'b0;
             wzp_kz_n = 3'd0; wzp_kw_n = 3'd0;
@@ -1425,7 +1439,7 @@ module z80_core (
             bus_op <= `BUSOP_M1; m_len <= 4'd4; m_addr <= 16'h0000; m_wdata <= 8'h00;
             prefix <= `PFX_NONE; iff1 <= 1'b0; iff2 <= 1'b0; im <= 2'd0; halted <= 1'b0;
             tmp8 <= 8'h00; tmph <= 8'h00;
-            nmi_pending <= 1'b0; prev_nmi_n <= 1'b1; ei_delay <= 1'b0;
+            nmi_pending <= 1'b0; prev_nmi_n <= 1'b1; nmi_late <= 1'b0; ei_delay <= 1'b0;
             nmi_sampled <= 1'b0; int_sampled <= 1'b0;
             suppress_decode <= 1'b0; bus_granted <= 1'b0; irq_seq <= 2'd0; im0_ins <= 1'b0;
             reg_q <= 8'h00;
@@ -1446,7 +1460,8 @@ module z80_core (
             bus_op <= bus_op_n; m_len <= m_len_n; m_addr <= m_addr_n; m_wdata <= m_wdata_n;
             prefix <= prefix_n; iff1 <= iff1_n; iff2 <= iff2_n; im <= im_n; halted <= halted_n;
             tmp8 <= tmp8_n; tmph <= tmph_n;
-            nmi_pending <= nmi_pending_n; prev_nmi_n <= prev_nmi_n_n; ei_delay <= ei_delay_n;
+            nmi_pending <= nmi_pending_n; prev_nmi_n <= prev_nmi_n_n; nmi_late <= nmi_late_n;
+            ei_delay <= ei_delay_n;
             nmi_sampled <= nmi_sampled_n; int_sampled <= int_sampled_n;
             suppress_decode <= suppress_decode_n; bus_granted <= bus_granted_n; irq_seq <= irq_seq_n;
             im0_ins <= im0_ins_n;
